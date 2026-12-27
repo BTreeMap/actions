@@ -1,0 +1,69 @@
+name: Build Rust container image
+
+# Push to main: release build, gets published.
+# Anything else: check build, without link-time optimization. Never published.
+# Each starts from its own cache of compiled dependencies, because flags differ: build-rust-dependency-cache.
+# Project brings Dockerfile (stage build-cache, its build arguments) and .github/smoke-test.sh: README.md.
+
+on:
+  workflow_call:
+    inputs:
+      path:
+        description: Directory of the project.
+        default: .
+        type: string
+
+permissions: {}
+cache-mode: read
+
+env:
+  CACHE: /tmp/build-cache
+  BUILD: ${{ github.event_name == 'push' && 'release' || 'check' }}
+
+jobs:
+  image:
+    name: ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.path }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up scripts
+        uses: $/setup-scripts
+      - name: Restore dependency cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CACHE }}
+          # Same as in build-rust-dependency-cache.
+          key: container-image-${{ env.BUILD }}-${{ matrix.arch }}-${{ hashFiles('**/Dockerfile', '**/Cargo.lock', '**/Cargo.toml', '**/rust-toolchain.toml') }}
+          # Dependencies changed: Cargo takes what still fits from last cache, compiles the rest.
+          restore-keys: container-image-${{ env.BUILD }}-${{ matrix.arch }}-
+      - name: Build container image
+        run: build-container-image "$BUILD"
+      - name: Check version
+        run: docker run --rm app --version | grep --fixed-strings "$(print-version)"
+      - name: Run smoke test
+        run: .github/smoke-test.sh app
+      - name: Export image and binary
+        run: export-container-image container-image
+      - name: Upload image and binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: container-image-${{ matrix.arch }}
+          path: ${{ inputs.path }}/container-image
+          retention-days: 1
+          compression-level: 0
